@@ -1,0 +1,70 @@
+[
+  {
+    "name": "Городище Кобяково",
+    "region": "ro",
+    "lat": 47.2618,
+    "lon": 39.8456,
+    "culture": "меотская",
+    "settlement_type": "городище",
+    "period_start": 1500,
+    "period_end": 1700
+  },
+  {
+    "name": "Крепость Святой Анны",
+    "region": "ro",
+    "lat": 47.2725,
+    "lon": 39.4731,
+    "culture": "русская",
+    "settlement_type": "крепость",
+    "period_start": 1730,
+    "period_end": 1760
+  },
+  {
+    "name": "Станица Старочеркасская",
+    "region": "ro",
+    "lat": 47.2406,
+    "lon": 40.0461,
+    "culture": "казачья",
+    "settlement_type": "станица",
+    "period_start": 1570,
+    "period_end": 1900
+  },
+  {
+    "name": "Азовская крепость",
+    "region": "ro",
+    "lat": 47.1117,
+    "lon": 39.4233,
+    "culture": "турецкая",
+    "settlement_type": "крепость",
+    "period_start": 1471,
+    "period_end": 1739
+  },
+  {
+    "name": "Поселение Недвиговка",
+    "region": "ro",
+    "lat": 47.2589,
+    "lon": 39.3389,
+    "culture": "греческая",
+    "settlement_type": "поселение",
+    "period_start": 1600,
+    "period_end": 1800
+  },
+  {
+    "name": "Запись без координат",
+    "region": "ro",
+    "culture": "неизвестная",
+    "settlement_type": "поселение",
+    "period_start": 1650,
+    "period_end": 1700
+  },
+  {
+    "name": "Хутор Недвиговский",
+    "region": "ro",
+    "lat": 47.2701,
+    "lon": 39.3502,
+    "culture": "казачья",
+    "settlement_type": "хутор",
+    "period_start": 1800,
+    "period_end": 1900
+  }
+]

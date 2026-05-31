@@ -1,0 +1,10 @@
+# Зависимости тестового набора «Донской Архивариус» (Этапы 0–1).
+# Версии запинены для воспроизводимости прогонов.
+#
+# Чисто тестовые зависимости. Интеграционные тесты retrieval/ingest также
+# требуют numpy и pgvector — они приходят из backend/requirements.txt
+# (ставить вместе: pip install -r backend/requirements.txt -r tests/requirements.txt).
+pytest==8.3.4
+pytest-asyncio==0.24.0
+httpx==0.28.1
+asyncpg==0.30.0

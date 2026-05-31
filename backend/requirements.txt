@@ -1,0 +1,10 @@
+# Зависимости backend (Этап 0–1). Версии запинены для воспроизводимости.
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+asyncpg==0.30.0
+httpx==0.27.2
+# Этап 1: чанкинг/эмбеддинг/ingest.
+pymupdf==1.24.14        # извлечение текста из PDF (модуль fitz)
+numpy==1.26.4           # аккумуляция векторов эмбеддера
+pgvector==0.3.6         # register_vector для asyncpg (тип vector)
+python-multipart==0.0.12  # multipart-загрузка PDF в POST /ingest

@@ -1,0 +1,29 @@
+# Секреты — никогда не коммитим
+.env
+*.env
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Тома данных и локальные артефакты
+volumes/
+pgdata/
+esdata/
+
+# Окружение разработки
+.claude-flow/
+.DS_Store
+
+# тестовый venv
+.venv-test/
+
+# pytest
+.pytest_cache/
+
+# Claude Code локальные настройки
+.claude/settings.local.json

@@ -1,0 +1,12 @@
+# Опциональные зависимости backend (Этап 1).
+# Вынесены из основного requirements.txt — тянут тяжёлые транзитивы
+# (playwright/браузеры у crawl4ai). Нужны только для онлайн-режимов:
+#   - openai: реальный семантический эмбеддер (text-embedding-3-small);
+#             без него используется HashEmbedder (lexical fallback).
+#   - crawl4ai: web-ingest по URL; без него работает только PDF-путь.
+#   - anthropic: LLM-синтез ответа /ask (Claude); без него Search Agent
+#                использует детерминированный extractive fallback.
+# Версии запинены для воспроизводимости.
+openai==1.57.4
+crawl4ai==0.4.247
+anthropic==0.40.0

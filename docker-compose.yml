@@ -1,0 +1,100 @@
+# ============================================================================
+# Донской Архивариус — оркестрация локального стека (Этап 0)
+# Сервисы: postgres (pgvector), elasticsearch, backend (FastAPI).
+# Секреты берутся из .env (см. .env.example). Версии запинены.
+# ============================================================================
+
+services:
+  # --------------------------------------------------------------------------
+  # PostgreSQL 16 со встроенным pgvector. SQL-миграция применяется при первом
+  # старте из ./scripts/init.sql (монтируется в /docker-entrypoint-initdb.d).
+  # --------------------------------------------------------------------------
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: donskoy-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # init.sql выполняется ТОЛЬКО при инициализации пустого volume
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # проверяем готовность с конкретным пользователем/БД
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - donskoy-net
+
+  # --------------------------------------------------------------------------
+  # Elasticsearch 8.15.x в single-node. Безопасность отключена — ТОЛЬКО локально.
+  # --------------------------------------------------------------------------
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    container_name: donskoy-elasticsearch
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    healthcheck:
+      # ждём как минимум жёлтый статус кластера
+      test:
+        - "CMD-SHELL"
+        - "curl -sf 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+    networks:
+      - donskoy-net
+
+  # --------------------------------------------------------------------------
+  # Backend (FastAPI). Стартует после готовности зависимостей. Обращается к
+  # сервисам по их именам в bridge-сети: postgres:5432, elasticsearch:9200.
+  # --------------------------------------------------------------------------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: donskoy-backend
+    ports:
+      - "8000:8000"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      ELASTICSEARCH_URL: ${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - donskoy-net
+
+# Именованные тома для персистентности данных.
+volumes:
+  pgdata:
+  esdata:
+
+# Изолированная bridge-сеть проекта.
+networks:
+  donskoy-net:
+    driver: bridge

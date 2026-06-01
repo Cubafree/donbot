@@ -1,234 +1,238 @@
-"""Search Agent (Этап 2) — RAG-ответ строго по найденным чанкам.
+"""Search Agent (Этап 2, спек §3.3) — веб-обнаружение источников.
 
-answer_question() ищет релевантные чанки через ingest.retrieval.search_chunks,
-отсекает шум по порогу similarity (anti-hallucination), затем синтезирует ответ:
-  - Claude (ClaudeSynthesizer) при наличии ANTHROPIC_API_KEY — режим "llm";
-  - иначе детерминированный extractive fallback — режим "extractive".
-Сбой LLM мягко деградирует в extractive (никогда не 500). Пустой retrieval или
-всё ниже порога → честный отказ "недостаточно данных в архиве".
+discover_sources(theme) формулирует поисковые запросы RU + EN по культурной теме
+и возвращает кандидатов-URL с оценкой релевантности для последующего ingestion:
+  - EN-запросы → Tavily API (REST, ключ TAVILY_API_KEY);
+  - RU-запросы → Яндекс XML API (ключи YANDEX_XML_USER + YANDEX_XML_KEY);
+  - оба провайдера ОПЦИОНАЛЬНЫ: при отсутствии ключей/сбое → пустой список и
+    предупреждение в лог (никогда не падаем). Полностью офлайн-режим даёт [].
 
-Зеркалит паттерн фабрики get_embedder() (OpenAI vs Hash). Пакет anthropic —
-опционален: import выполняется ЛЕНИВО внутри ClaudeSynthesizer, модуль
-импортируется и работает без него.
+Этот агент НЕ скачивает контент — только находит URL. Скачивание/чанкинг —
+задача ingestion_agent (§3.3). Сетевые вызовы блокирующие (urllib), поэтому
+обёрнуты в asyncio.to_thread (как qa_agent). Дедуп по URL, сортировка по score.
 """
 
 import asyncio
+import json
+import logging
 import os
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 
-import asyncpg
+logger = logging.getLogger(__name__)
 
-from ingest.retrieval import search_chunks
+# Эндпоинты провайдеров.
+_TAVILY_URL = "https://api.tavily.com/search"
+_YANDEX_URL = "https://yandex.ru/search/xml"
 
-# Порог similarity: чанки ниже считаются нерелевантным шумом и отбрасываются.
-# Дефолт 0.2 пропускает релевантные Hash-результаты и безопасен для OpenAI.
-SIMILARITY_THRESHOLD = float(os.getenv("ASK_SIMILARITY_THRESHOLD", "0.2"))
+# Таймаут сетевых вызовов (секунды).
+_HTTP_TIMEOUT = float(os.getenv("SEARCH_HTTP_TIMEOUT", "15"))
 
-# Параметры ретраев Claude (зеркало OpenAIEmbedder._embed_raw).
-_MAX_RETRIES = 3
-_RETRY_BASE_DELAY = 1.0  # секунды (экспоненциальный backoff)
-
-# Лимит длины extractive-выжимки.
-_EXTRACTIVE_MAX_CHARS = 1200
-
-# System-промпт (фиксированный, anti-hallucination) — дословно из §1.5 дизайна.
-_SYSTEM_PROMPT = (
-    "Ты — архивный ассистент по донским поселениям (1500–1900). Отвечай "
-    "ИСКЛЮЧИТЕЛЬНО на основе приведённых ниже фрагментов архива. Запрещено "
-    "добавлять факты, которых нет во фрагментах, и опираться на общие знания. "
-    "Если во фрагментах нет ответа — прямо скажи «во фрагментах нет данных для "
-    "ответа». Если данные неполны или противоречивы — укажи это явно. Где "
-    "уместно, ссылайся на номер фрагмента [1], [2], .... Отвечай кратко и "
-    "по-русски."
-)
-
-
-def _refuse() -> dict:
-    """Честный отказ при недостатке данных (контракт Этапа 2)."""
-    return {
-        "answer": "недостаточно данных в архиве",
-        "citations": [],
-        "confidence": 0.0,
-        "used_chunks": 0,
-        "refused": True,
-        "mode": "refused",
-    }
-
-
-def _confidence(chunks: list[dict]) -> float:
-    """Уверенность = similarity лучшего подтверждающего чанка, кламп в [0,1]."""
-    top = max(h["similarity"] for h in chunks)
-    return max(0.0, min(1.0, float(top)))
-
-
-def _synthesize_extractive(chunks: list[dict], *, max_chars: int = _EXTRACTIVE_MAX_CHARS) -> str:
-    """Детерминированная выжимка: конкатенация топ-чанков с нумерацией [i].
-
-    chunks уже отсортированы по similarity desc (search_chunks гарантирует).
-    Префикс-нумерация [i] совпадает с порядком citations (консистентность).
-    """
-    parts = []
-    for i, h in enumerate(chunks, 1):
-        snippet = h["text"].strip()
-        parts.append(f"[{i}] {snippet}")
-    text = "\n\n".join(parts)
-    return text[:max_chars]
-
-
-def _build_user_message(question: str, chunks: list[dict]) -> str:
-    """Сформировать user-сообщение с пронумерованными фрагментами (§1.5)."""
-    lines = [f"Вопрос: {question}", "", "Фрагменты архива:"]
-    for i, h in enumerate(chunks, 1):
-        lines.append(
-            f"[{i}] (doc {h['doc_id']}, chunk {h['chunk_id']}, "
-            f"similarity {h['similarity']:.3f})"
-        )
-        lines.append(h["text"].strip())
-        lines.append("")
-    return "\n".join(lines).rstrip()
+# Поисковые запросы по темам (RU → Яндекс, EN → Tavily). Темы соответствуют
+# культурным профилям §5.1 и критерию готовности Этапа 2 (§8: казаки, немецкие
+# колонии, армяне, калмыки, ногайцы).
+THEME_QUERIES: dict[str, dict[str, list[str]]] = {
+    "cossacks": {
+        "ru": [
+            "история донских казачьих станиц расселение XVI-XVIII век",
+            "донские казаки поселения у переправ Дон археология",
+        ],
+        "en": [
+            "Don Cossacks settlements history 16th-18th century Rostov region",
+        ],
+    },
+    "german_colonies": {
+        "ru": [
+            "немецкие колонии Ростовская область XIX век история расселение",
+            "поволжские немцы колонисты Дон поселения качество почвы",
+        ],
+        "en": [
+            "German colonists settlements Don region 19th century history",
+        ],
+    },
+    "armenians": {
+        "ru": [
+            "армяне Нахичевань-на-Дону история основание расселение XVIII век",
+            "армянские поселения Дон торговые пути Нор-Нахичеван",
+        ],
+        "en": [
+            "Armenian settlements Nakhichevan-on-Don history 18th century",
+        ],
+    },
+    "kalmyks": {
+        "ru": [
+            "калмыки Дон кочевые маршруты сезонные стоянки XVII-XVIII век",
+            "калмыцкие улусы расселение Ростовская область история",
+        ],
+        "en": [
+            "Kalmyk nomadic routes Don region 17th-18th century history",
+        ],
+    },
+    "nogais": {
+        "ru": [
+            "ногайцы Дон кочевые стоянки переправы XVI век Золотая Орда",
+            "ногайская орда расселение нижний Дон история",
+        ],
+        "en": [
+            "Nogai Horde settlements lower Don 16th century history",
+        ],
+    },
+}
 
 
-class ClaudeSynthesizer:
-    """Синтезатор ответа через Anthropic Claude.
-
-    import anthropic выполняется ЛЕНИВО внутри synthesize(), чтобы модуль
-    импортировался без установленного пакета (по образцу OpenAIEmbedder).
-    Реализованы ретраи (3 попытки) на 429/5xx с экспоненциальной задержкой.
-    Блокирующий SDK вызывается через asyncio.to_thread.
-    """
-
-    def __init__(self, api_key: str, model: str | None = None):
-        self._api_key = api_key
-        self._model = model or os.getenv(
-            "ANTHROPIC_MODEL", "claude-3-5-sonnet-latest"
-        )
-
-    def _generate(self, question: str, chunks: list[dict]) -> str:
-        """Синхронный вызов SDK с ретраями (выполняется в потоке)."""
-        import anthropic  # ленивый импорт: пакет опционален
-
-        client = anthropic.Anthropic(api_key=self._api_key)
-        user_message = _build_user_message(question, chunks)
-
-        last_exc: Exception | None = None
-        for attempt in range(_MAX_RETRIES):
-            try:
-                resp = client.messages.create(
-                    model=self._model,
-                    max_tokens=1024,
-                    temperature=0,
-                    system=_SYSTEM_PROMPT,
-                    messages=[{"role": "user", "content": user_message}],
-                )
-                # Склеиваем текстовые блоки ответа.
-                parts = [
-                    getattr(block, "text", "")
-                    for block in resp.content
-                    if getattr(block, "type", None) == "text"
-                ]
-                return "".join(parts).strip()
-            except Exception as exc:  # noqa: BLE001 — фильтруем по типу ниже
-                last_exc = exc
-                rate_limit_error = getattr(anthropic, "RateLimitError", ())
-                status_error = getattr(anthropic, "APIStatusError", ())
-                status = getattr(exc, "status_code", None)
-
-                # Повторяем 429 (RateLimitError) и серверные 5xx (APIStatusError).
-                retryable = False
-                if isinstance(exc, rate_limit_error):
-                    retryable = True
-                elif isinstance(exc, status_error) and (
-                    status is None or status >= 500
-                ):
-                    retryable = True
-
-                if not retryable or attempt == _MAX_RETRIES - 1:
-                    raise
-                import time
-
-                time.sleep(_RETRY_BASE_DELAY * (2 ** attempt))
-        # Недостижимо, но на всякий случай.
-        raise last_exc  # type: ignore[misc]
-
-    async def synthesize(self, question: str, chunks: list[dict]) -> str:
-        """Асинхронная обёртка: блокирующий SDK через asyncio.to_thread."""
-        return await asyncio.to_thread(self._generate, question, chunks)
-
-
-def _get_synthesizer() -> ClaudeSynthesizer | None:
-    """Claude-синтезатор при наличии ANTHROPIC_API_KEY, иначе None (→ extractive)."""
-    api_key = os.getenv("ANTHROPIC_API_KEY")
+def _tavily_search(query: str, *, max_results: int) -> list[dict]:
+    """EN-поиск через Tavily REST. [] при отсутствии ключа/сбое (graceful)."""
+    api_key = os.getenv("TAVILY_API_KEY")
     if not api_key:
-        return None
-    return ClaudeSynthesizer(api_key=api_key)  # ленивый import anthropic внутри
+        return []
 
-
-async def _synthesize_llm(
-    provider: ClaudeSynthesizer, question: str, chunks: list[dict]
-) -> str:
-    """LLM-синтез с graceful degrade в extractive при любом сбое."""
+    payload = json.dumps(
+        {
+            "api_key": api_key,
+            "query": query,
+            "max_results": max_results,
+            "search_depth": "basic",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        _TAVILY_URL,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
     try:
-        answer = await provider.synthesize(question, chunks)
-    except Exception:  # noqa: BLE001 — мягко деградируем, не 500
-        return ""
-    return answer
+        with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 — сеть опциональна, не валим агент
+        logger.warning("Tavily search failed for %r: %s", query, exc)
+        return []
+
+    results = []
+    for item in data.get("results", []):
+        url = item.get("url")
+        if not url:
+            continue
+        results.append(
+            {
+                "url": url,
+                "title": item.get("title", ""),
+                # Tavily отдаёт score в [0,1]; нормализуем отсутствие в 0.5.
+                "score": float(item.get("score", 0.5)),
+                "source": "tavily",
+                "query": query,
+            }
+        )
+    return results
 
 
-async def answer_question(
-    conn: asyncpg.Connection,
-    question: str,
-    *,
-    k: int = 5,
-    period_from: int | None = None,
-    period_to: int | None = None,
-) -> dict:
-    """Ответить на вопрос строго по найденным чанкам архива.
+def _yandex_search(query: str, *, max_results: int) -> list[dict]:
+    """RU-поиск через Яндекс XML. [] при отсутствии ключей/сбое (graceful)."""
+    user = os.getenv("YANDEX_XML_USER")
+    key = os.getenv("YANDEX_XML_KEY")
+    if not user or not key:
+        return []
 
-    Возвращает dict с ключами answer, citations, confidence, used_chunks,
-    refused, mode. Пустой вопрос → ValueError. Пустой retrieval или всё ниже
-    SIMILARITY_THRESHOLD → честный отказ (_refuse).
+    params = urllib.parse.urlencode(
+        {
+            "user": user,
+            "key": key,
+            "query": query,
+            "l10n": "ru",
+            "groupby": f"attr=d.mode=flat.groups-on-page={max_results}.docs-in-group=1",
+        }
+    )
+    url = f"{_YANDEX_URL}?{params}"
+    try:
+        with urllib.request.urlopen(url, timeout=_HTTP_TIMEOUT) as resp:
+            raw = resp.read().decode("utf-8")
+        root = ET.fromstring(raw)
+    except Exception as exc:  # noqa: BLE001 — сеть опциональна, не валим агент
+        logger.warning("Yandex search failed for %r: %s", query, exc)
+        return []
+
+    # Яндекс может вернуть <error> вместо результатов (лимит/невалидный ключ).
+    error = root.find(".//error")
+    if error is not None:
+        logger.warning("Yandex XML error for %r: %s", query, error.text)
+        return []
+
+    results = []
+    docs = root.findall(".//doc")
+    total = max(len(docs), 1)
+    for rank, doc in enumerate(docs):
+        url_el = doc.find("url")
+        if url_el is None or not url_el.text:
+            continue
+        title_el = doc.find("title")
+        title = "".join(title_el.itertext()) if title_el is not None else ""
+        # Яндекс XML не отдаёт числовой score — приближаем по рангу: топ→0.9.
+        score = round(0.9 * (1.0 - rank / total), 4)
+        results.append(
+            {
+                "url": url_el.text,
+                "title": title,
+                "score": score,
+                "source": "yandex",
+                "query": query,
+            }
+        )
+    return results
+
+
+def _discover_sync(theme: str, *, max_results: int) -> list[dict]:
+    """Синхронное обнаружение: RU(Яндекс) + EN(Tavily), дедуп, сортировка."""
+    queries = THEME_QUERIES.get(theme)
+    if queries is None:
+        raise ValueError(
+            f"unknown theme {theme!r}; known: {sorted(THEME_QUERIES)}"
+        )
+
+    raw: list[dict] = []
+    for q in queries.get("ru", []):
+        raw.extend(_yandex_search(q, max_results=max_results))
+    for q in queries.get("en", []):
+        raw.extend(_tavily_search(q, max_results=max_results))
+
+    if not raw:
+        logger.warning(
+            "discover_sources(%r): провайдеры недоступны (нет ключей "
+            "TAVILY_API_KEY/YANDEX_XML_*) — пустой результат", theme
+        )
+        return []
+
+    # Дедуп по URL, оставляя кандидата с максимальным score.
+    best: dict[str, dict] = {}
+    for item in raw:
+        cur = best.get(item["url"])
+        if cur is None or item["score"] > cur["score"]:
+            best[item["url"]] = {**item, "theme": theme}
+
+    ranked = sorted(best.values(), key=lambda x: x["score"], reverse=True)
+    return ranked[:max_results]
+
+
+async def discover_sources(theme: str, *, max_results: int = 10) -> list[dict]:
+    """Найти URL-кандидаты по культурной теме (§3.3).
+
+    Возвращает список dict с ключами url, title, score, source, query, theme,
+    отсортированный по score desc и обрезанный до max_results. Неизвестная тема
+    → ValueError. Отсутствие ключей провайдеров → пустой список (graceful).
+    Блокирующие сетевые вызовы выполняются в asyncio.to_thread.
     """
-    # Валидация на границе (в /ask отсечёт Pydantic, но агент защищается сам).
-    q = question.strip()
-    if not q:
-        raise ValueError("question must not be empty")
-
-    hits = await search_chunks(
-        conn, q, k=k, period_from=period_from, period_to=period_to
+    if not theme or not theme.strip():
+        raise ValueError("theme must not be empty")
+    return await asyncio.to_thread(
+        _discover_sync, theme.strip(), max_results=max_results
     )
 
-    # Анти-галлюцинация: оставляем только чанки выше порога similarity.
-    relevant = [h for h in hits if h["similarity"] >= SIMILARITY_THRESHOLD]
-    if not hits or not relevant:
-        return _refuse()
 
-    # Выбор синтезатора: Claude при наличии ключа, иначе extractive.
-    provider = _get_synthesizer()
-    mode = "extractive"
-    answer = ""
-    if provider is not None:
-        answer = await _synthesize_llm(provider, q, relevant)
-        if answer:
-            mode = "llm"
-    # Пустой ответ LLM (сбой/пусто) → мягкая деградация в extractive.
-    if not answer:
-        answer = _synthesize_extractive(relevant)
-        mode = "extractive"
-
-    # citations строятся ТОЛЬКО из relevant (прошедших порог).
-    citations = [
-        {
-            "doc_id": h["doc_id"],
-            "chunk_id": h["chunk_id"],
-            "similarity": h["similarity"],
-        }
-        for h in relevant
-    ]
-
-    return {
-        "answer": answer,
-        "citations": citations,
-        "confidence": _confidence(relevant),
-        "used_chunks": len(relevant),
-        "refused": False,
-        "mode": mode,
-    }
+async def discover_all(
+    themes: list[str] | None = None, *, max_results: int = 10
+) -> dict[str, list[dict]]:
+    """Обнаружение по всем (или заданным) темам → {theme: [кандидаты]}."""
+    selected = themes if themes is not None else list(THEME_QUERIES)
+    out: dict[str, list[dict]] = {}
+    for theme in selected:
+        out[theme] = await discover_sources(theme, max_results=max_results)
+    return out

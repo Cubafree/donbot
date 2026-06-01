@@ -22,11 +22,31 @@ RAG-ответ с цитатами и анти-галлюцинацией. Це�
   period_to)`. HNSW cosine (`<=>`), `SET LOCAL hnsw.ef_search=40`,
   `similarity = 1 - distance`. Фильтр периода — **пост-фильтр в Python** (берём
   `k*4` кандидатов). Точная SQL-фильтрация отложена.
-- `agents/search_agent.py` — `answer_question(...)`. Анти-галлюцинация: чанки ниже
-  `SIMILARITY_THRESHOLD` (env `ASK_SIMILARITY_THRESHOLD`, дефолт 0.2) отбрасываются;
-  пустой retrieval/всё ниже порога → `_refuse()` («недостаточно данных в архиве»).
-  Синтез: `ClaudeSynthesizer` при `ANTHROPIC_API_KEY` (ленивый `import anthropic`),
-  иначе extractive. Сбой LLM → graceful degrade в extractive.
+- `llm/client.py` — `get_llm_client()`: `OpenRouterClient` при `OPENROUTER_API_KEY`
+  (приоритет; openai SDK с base_url OpenRouter, модель `OPENROUTER_MODEL`,
+  дефолт `anthropic/claude-3.5-sonnet`) → `AnthropicClient` при `ANTHROPIC_API_KEY`
+  → `None` (офлайн). Синхронный `complete(*, system, user, max_tokens, temperature)`,
+  ретраи 429/5xx в `_retry_call`. **Общий** для qa_agent и contradiction_agent.
+- `agents/qa_agent.py` — `answer_question(...)` (бывший search_agent). Анти-галлюцинация:
+  чанки ниже `SIMILARITY_THRESHOLD` (env `ASK_SIMILARITY_THRESHOLD`, дефолт 0.2)
+  отбрасываются; пустой retrieval/всё ниже порога → `_refuse()` («недостаточно
+  данных в архиве»). Синтез: `_LlmSynthesizer` поверх `get_llm_client()` (через
+  `asyncio.to_thread`), иначе extractive. Сбой LLM → graceful degrade в extractive.
+  `main.py /ask` импортирует отсюда.
+- `agents/search_agent.py` — **веб-поиск** (§3.3): `discover_sources(theme, *,
+  max_results)` → URL-кандидаты. RU-запросы → Яндекс XML (`YANDEX_XML_USER/KEY`),
+  EN → Tavily (`TAVILY_API_KEY`); оба на stdlib urllib, async через to_thread.
+  Темы в `THEME_QUERIES` (cossacks/german_colonies/armenians/kalmyks/nogais).
+  Дедуп по URL (макс. score), сортировка desc. Нет ключей → `[]` (graceful).
+- `agents/contradiction_agent.py` — `detect_contradictions(conn, text, *, k,
+  exclude_doc_id)`. semantic search → similarity ≥ `CONTRADICTION_HIGH` (0.85)
+  → LLM-проверка конфликта (JSON-вердикт через get_llm_client), < `LOW` (0.7)
+  пропуск. Офлайн/сбой LLM → `mode="unverified"`. `record_contradiction()` пишет
+  в `chunks.conflicts_with/conflict_type/resolution`.
+- `agents/confidence_agent.py` — `compute_confidence(source_type, date_published)`:
+  иерархия весов §3.4 (`SOURCE_WEIGHTS`, дефолт 0.5) × модификатор давности
+  (`recency_modifier`, [0.95,1.05]), clamp [0,1]. `apply_confidence(conn, doc_id)`
+  проставляет `confidence_score`/`source_weight` чанкам документа.
 - `agents/ingestion_agent.py` — `ingest_url` (Crawl4AI, ленивый), `ingest_pdf`
   (PyMuPDF), внутренний `_ingest_text`. Транзакция, dedup → status
   `ingested|duplicate|empty`, синтетический ключ `pdf://sha256`.
@@ -91,6 +111,7 @@ pytest, psql, живой HTTP) и всю координацию. Субаген�
 
 ## Дорожная карта (статус в README)
 
-0 ✅ инфраструктура · 1 ✅ ingestion · 2 🟡 частично (есть `/ask`+populate;
-**нет** web-search Tavily/Яндекс, contradiction_agent, confidence_agent, профилей
-культур, ~200 источников) · 3 ⬜ карты · 4 ⬜ Analysis+UI · 5 ⬜ валидация.
+0 ✅ инфраструктура · 1 ✅ ingestion · 2 ✅ pipeline §3.3 (qa_agent `/ask`,
+web-search Tavily/Яндекс, contradiction_agent, confidence_agent, профили культур,
+populate; LLM через OpenRouter) — остаётся лишь **наполнение ~200 источников**
+(вопрос ключей/данных, не кода) · 3 ⬜ карты · 4 ⬜ Analysis+UI · 5 ⬜ валидация.

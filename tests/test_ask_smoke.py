@@ -20,7 +20,7 @@ import pytest
 import pytest_asyncio
 
 from agents.ingestion_agent import _ingest_text
-from agents.search_agent import answer_question
+from agents.qa_agent import answer_question
 from ingest.dedup import url_hash
 
 PG_HOST = os.getenv("POSTGRES_HOST", "localhost")

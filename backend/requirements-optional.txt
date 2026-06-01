@@ -1,11 +1,14 @@
-# Опциональные зависимости backend (Этап 1).
+# Опциональные зависимости backend (Этап 1–2).
 # Вынесены из основного requirements.txt — тянут тяжёлые транзитивы
 # (playwright/браузеры у crawl4ai). Нужны только для онлайн-режимов:
-#   - openai: реальный семантический эмбеддер (text-embedding-3-small);
-#             без него используется HashEmbedder (lexical fallback).
+#   - openai: семантический эмбеддер (text-embedding-3-small) И LLM-синтез
+#             через OpenRouter (OpenAI-совместимый API, base_url OpenRouter);
+#             без ключей — HashEmbedder + extractive fallback.
 #   - crawl4ai: web-ingest по URL; без него работает только PDF-путь.
-#   - anthropic: LLM-синтез ответа /ask (Claude); без него Search Agent
-#                использует детерминированный extractive fallback.
+#   - anthropic: резервный native LLM-синтез (если не используется OpenRouter);
+#                без него и без OpenRouter — extractive/unverified fallback.
+# Веб-поиск источников (search_agent: Tavily + Яндекс XML) реализован на
+# стандартном urllib — отдельный пакет НЕ требуется, нужны только ключи в .env.
 # Версии запинены для воспроизводимости.
 openai==1.57.4
 crawl4ai==0.4.247

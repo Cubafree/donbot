@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from agents.ingestion_agent import ingest_pdf, ingest_url
-from agents.search_agent import answer_question
+from agents.qa_agent import answer_question
 from ingest.embedder import get_embedder
 from ingest.retrieval import search_chunks
 

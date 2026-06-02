@@ -33,7 +33,7 @@
 | 0 | Инфраструктура (compose, схема БД, health, dedup, карта) | ✅ готово |
 | 1 | Базовый ingestion (chunker, embedder, retrieval, ingestion_agent) | ✅ готово |
 | 2 | Search Agent + наполнение базы | ✅ готово (см. ниже) |
-| 3 | Pipeline карт (mapKurator OCR, phash, ES-индекс топонимов) | ⬜ не начат |
+| 3 | Pipeline карт (pluggable OCR, phash, ES-индекс топонимов) | ✅ готово (см. ниже) |
 | 4 | Analysis Agent + интерфейс (KDE heatmap, /explain, белые пятна) | ⬜ не начат |
 | 5 | Валидация (Golden Dataset, accuracy > 70%) | ⬜ не начат |
 
@@ -82,6 +82,48 @@
 токен — Yandex Cloud API-key, несовместим с legacy XML user+key). Дизайн
 RAG-части — [`docs/STAGE2_DESIGN.md`](docs/STAGE2_DESIGN.md).
 
+### Что именно сделано в Этапе 3
+
+Pipeline карт §8 спека реализован с **подключаемым OCR-каркасом**: дефолт —
+детерминированный офлайн-бэкенд (sidecar/эвристика), онлайн-бэкенды
+(mapKurator/Vision) — заглушки, graceful-деградация в офлайн. Критерий
+готовности достигнут: топоним карты извлекается → пишется в БД → индексируется
+в Elasticsearch → fuzzy-поиск по топониму находит карту.
+
+**Реализовано:**
+- `backend/ingest/map_processor.py` — `OcrBackend` Protocol (@runtime_checkable),
+  датаклассы `Toponym`/`MapResult`, `OfflineGeojsonBackend` (режим A: sidecar со
+  списком топонимов и координат; режим B: эвристика по якорным топонимам в
+  текстовом слое PDF, координаты None). Заглушки `MapKuratorBackend`/
+  `VisionOcrBackend` (`raise NotImplementedError` в `__init__` → `get_ocr_backend`
+  ловит и деградирует в офлайн). `extract_map_images` (PyMuPDF, ленивый fitz),
+  `extract_pdf_text_layer`, `process_map`, `to_geojson` (Feature `[lon,lat]` по
+  RFC 7946, `geometry=null` без привязки). Чистый модуль — без БД/ES.
+- `backend/ingest/dedup.py` (+) — `perceptual_hash(image)`: imagehash+Pillow
+  (ленивый импорт), офлайн-fallback `sha256(image)[:16]` (16 hex в обоих
+  режимах). `is_duplicate_map` (близкий phash ≤ `MAP_PHASH_THRESHOLD=5` ИЛИ
+  совпадение год+издатель+масштаб). Существующие функции не тронуты.
+- `backend/ingest/map_writer.py` — `store_map` (idempotent через
+  `is_duplicate_map`, транзакция: `maps` + производные TEXT[] по kind +
+  `map_toponyms`), `fetch_map_geojson`.
+- `backend/ingest/map_index.py` — ES-клиент на **httpx** (без пакета
+  elasticsearch): `ensure_index` (маппинг с `name` russian + `name.raw` keyword
+  + `location` geo_point), `index_map_toponyms` (`_bulk`, стабильный `_id`),
+  `search_maps_by_toponym` (fuzzy `match` AUTO). Всё graceful: ES недоступен →
+  `False`/`0`/`[]`, не исключение.
+- `scripts/populate_maps.py` — идемпотентное наполнение карт (process_map →
+  store_map → index). `SEED_MAPS`/`MAP_SOURCE_URLS` пусты с TODO до реальных
+  данных; на пустом списке — корректный «зелёный» прогон.
+- `scripts/init.sql` (+) — таблица `map_toponyms` (FK→maps ON DELETE CASCADE,
+  lon/lat FLOAT, kind, confidence CHECK [0,1]).
+
+**Тесты:** 16 кейсов — `test_map_processor_unit.py` (7), `test_dedup_phash_unit.py`
+(3), `test_map_index_unit.py` (httpx mocked, 4), `test_map_pipeline_smoke.py`
+(integration, 3; тест 16 = критерий готовности, skip без ES, self-cleanup ES).
+Реальных карт пока нет — приобретение источников (Стрельбицкий 1871/retromap,
+лицензии/доступность) откладывается; pipeline работает на sidecar-фикстуре.
+Дизайн — [`docs/STAGE3_DESIGN.md`](docs/STAGE3_DESIGN.md).
+
 ## Быстрый старт
 
 ```bash
@@ -122,9 +164,10 @@ pytest -m "not integration"
 POSTGRES_HOST=localhost pytest
 ```
 
-Текущее покрытие: 90 юнит-тестов (chunker/embedder/dedup/qa_agent/search_agent/
-contradiction_agent/confidence_agent/llm_client) + integration smoke по
-db/health/retrieval/ask/populate. Integration-тесты самоочищаются в teardown.
+Текущее покрытие: 121 юнит-тест (chunker/embedder/dedup/qa_agent/search_agent/
+contradiction_agent/confidence_agent/llm_client + Этап 3: map_processor/phash/
+map_index) + integration smoke по db/health/retrieval/ask/populate/карты.
+Integration-тесты самоочищаются в teardown (БД — CASCADE, ES — delete_by_query).
 
 ## Структура
 
@@ -143,11 +186,15 @@ backend/
     chunker.py             разбивка на чанки + извлечение периодов
     embedder.py            OpenAI / Hash-fallback (1536-dim)
     retrieval.py           search_chunks (HNSW cosine + фильтр периода)
-    dedup.py               url_hash / doc_fingerprint / simhash
+    dedup.py               url_hash / simhash / phash / is_duplicate_map
     okn_loader.py          parse_okn / load_settlements
+    map_processor.py       OCR-каркас: process_map / to_geojson (Этап 3)
+    map_writer.py          store_map / fetch_map_geojson (Этап 3)
+    map_index.py           ES топонимы: index / search_maps_by_toponym (Этап 3)
 scripts/
-  init.sql                 схема (documents, chunks, maps, known_settlements, seen_documents)
+  init.sql                 схема (documents, chunks, maps, map_toponyms, known_settlements, seen_documents)
   populate.py              идемпотентное наполнение
+  populate_maps.py         наполнение карт (process_map → store_map → index)
 frontend/index.html        Leaflet-карта + слайдер 1500–1900
 tests/                     pytest (юниты + integration smoke)
 docs/                      спецификация + дизайн-документы + профили культур

@@ -1,0 +1,55 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [40.0467, 47.2700] },
+      "properties": {
+        "name": "Черкасскъ",
+        "year": 1871,
+        "kind": "settlement",
+        "confidence": 0.7
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [39.7203, 47.2225] },
+      "properties": {
+        "name": "Ростовъ",
+        "year": 1871,
+        "kind": "settlement",
+        "confidence": 0.7
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [39.7600, 47.2100] },
+      "properties": {
+        "name": "Нахичевань",
+        "year": 1871,
+        "kind": "settlement",
+        "confidence": 0.6
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [39.4200, 47.1100] },
+      "properties": {
+        "name": "Азовъ",
+        "year": 1871,
+        "kind": "settlement",
+        "confidence": 0.7
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [38.9300, 47.2100] },
+      "properties": {
+        "name": "Таганрогъ",
+        "year": 1871,
+        "kind": "settlement",
+        "confidence": 0.7
+      }
+    }
+  ]
+}

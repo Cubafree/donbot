@@ -88,6 +88,26 @@ CREATE TABLE IF NOT EXISTS maps (
 CREATE INDEX IF NOT EXISTS idx_maps_year ON maps (year);
 
 -- ----------------------------------------------------------------------------
+-- map_toponyms — топонимы карт с координатами (источник GeoJSON, Этап 3)
+-- 1 карта → N топонимов; колонки maps.settlements/rivers/roads TEXT[] остаются
+-- для обратной совместимости. Идемпотентно: CREATE/INDEX IF NOT EXISTS.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS map_toponyms (
+    id          BIGSERIAL PRIMARY KEY,
+    map_id      BIGINT NOT NULL
+                  REFERENCES maps(id) ON DELETE CASCADE,   -- удаление карты чистит топонимы
+    name        TEXT   NOT NULL,                            -- топоним (дореформ. орфография ок)
+    lon         FLOAT,                                       -- долгота WGS84 (NULL если без привязки)
+    lat         FLOAT,                                       -- широта WGS84
+    kind        TEXT   NOT NULL DEFAULT 'settlement',        -- settlement|river|road
+    confidence  REAL   DEFAULT 0.5
+                  CHECK (confidence BETWEEN 0 AND 1)
+);
+
+CREATE INDEX IF NOT EXISTS idx_map_toponyms_map_id ON map_toponyms (map_id);
+CREATE INDEX IF NOT EXISTS idx_map_toponyms_name   ON map_toponyms (name);
+
+-- ----------------------------------------------------------------------------
 -- known_settlements — справочник известных поселений с координатами и периодом
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS known_settlements (

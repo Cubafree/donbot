@@ -18,6 +18,10 @@ import asyncpg
 SIMHASH_BITS = 64
 # Порог расстояния Хэмминга, при котором документы считаются почти-дублями.
 SIMHASH_THRESHOLD = 3
+# Порог расстояния Хэмминга для phash дублей карт. Мягче текстового
+# SIMHASH_THRESHOLD: сканы карт шумнее. В sha-fallback (нет imagehash) работает
+# фактически как точное совпадение байтов + критерий метаданных.
+MAP_PHASH_THRESHOLD = 5
 
 
 def normalize_url(url: str) -> str:
@@ -67,6 +71,85 @@ def doc_fingerprint(text: str) -> str:
 def hamming_distance(hex_a: str, hex_b: str) -> int:
     """Расстояние Хэмминга между двумя simhash-строками (hex)."""
     return bin(int(hex_a, 16) ^ int(hex_b, 16)).count("1")
+
+
+def perceptual_hash(image: bytes) -> str:
+    """Перцептивный хеш изображения (hex-строка фикс. ширины 16 символов).
+
+    Онлайн: imagehash.phash поверх Pillow.Image → 64-битный hex (ленивый
+    import; пакеты опциональны). Офлайн-fallback (нет Pillow/imagehash):
+    детерминированный sha256(image)[:16] — НЕ перцептивный, но стабильный ключ
+    дедупа для идентичных байтов. Так pipeline работает без тяжёлых
+    зависимостей. Ширина 16 hex (64 бита) в обоих режимах → совместимо с
+    hamming_distance.
+    """
+    try:
+        import imagehash  # ленивый импорт: пакет опционален
+        from PIL import Image  # ленивый импорт: пакет опционален
+
+        import io
+
+        with Image.open(io.BytesIO(image)) as img:
+            # imagehash.phash → ImageHash 8x8 (64 бита); hex ровно 16 символов.
+            return f"{int(str(imagehash.phash(img)), 16):016x}"
+    except Exception:  # noqa: BLE001 — нет пакетов/битое изображение → fallback
+        # Детерминированный fallback: первые 64 бита sha256 байтов изображения.
+        return hashlib.sha256(image).hexdigest()[:16]
+
+
+def _norm_meta(value) -> str | None:
+    """Нормализация строкового метаполя карты для сравнения (трим + lower)."""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    return text or None
+
+
+async def is_duplicate_map(
+    conn: asyncpg.Connection,
+    *,
+    image_hash: str,
+    year: int | None,
+    publisher: str | None,
+    scale: str | None,
+    phash_threshold: int = MAP_PHASH_THRESHOLD,
+) -> int | None:
+    """Найти дубль карты в maps. Возвращает maps.id дубля или None.
+
+    Критерий дубля (ЛЮБОЙ):
+      A) близкий phash: hamming_distance(image_hash, m.image_hash) <=
+         phash_threshold (perceptual-режим; в sha-fallback порог фактически
+         означает точное совпадение байтов).
+      B) совпадение метаданных: year И publisher И scale равны (нормализованно).
+    Сравнение в Python — таблица карт мала (как simhash в is_duplicate).
+    """
+    want_year = year
+    want_pub = _norm_meta(publisher)
+    want_scale = _norm_meta(scale)
+    # Критерий B применим только при полностью заданных метаданных.
+    meta_ready = want_year is not None and want_pub is not None and want_scale is not None
+
+    rows = await conn.fetch(
+        "SELECT id, image_hash, year, publisher, scale FROM maps"
+    )
+    for row in rows:
+        # A) перцептивная/точная близость хеша изображения.
+        other_hash = row["image_hash"]
+        if other_hash and image_hash:
+            try:
+                if hamming_distance(image_hash, other_hash) <= phash_threshold:
+                    return row["id"]
+            except ValueError:
+                # Несопоставимые хеши (разный формат) — пропускаем критерий A.
+                pass
+        # B) полное совпадение год + издатель + масштаб.
+        if meta_ready and (
+            row["year"] == want_year
+            and _norm_meta(row["publisher"]) == want_pub
+            and _norm_meta(row["scale"]) == want_scale
+        ):
+            return row["id"]
+    return None
 
 
 async def is_duplicate(

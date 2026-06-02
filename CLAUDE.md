@@ -51,11 +51,34 @@ RAG-ответ с цитатами и анти-галлюцинацией. Це�
   (PyMuPDF), внутренний `_ingest_text`. Транзакция, dedup → status
   `ingested|duplicate|empty`, синтетический ключ `pdf://sha256`.
 - `ingest/dedup.py` — `url_hash`, `doc_fingerprint`, `content_simhash`,
-  `is_duplicate`.
+  `is_duplicate`; Этап 3: `perceptual_hash(image)` (imagehash+Pillow ленивые,
+  иначе `sha256(image)[:16]`, 16 hex), `is_duplicate_map(conn, *, image_hash,
+  year, publisher, scale)` (phash ≤ `MAP_PHASH_THRESHOLD=5` ИЛИ метаданные).
 - `ingest/okn_loader.py` — `parse_okn` (фильтрует записи без координат),
   `load_settlements` (full-refresh `DELETE ... source_ids LIKE 'okn:%'` + INSERT).
-- `scripts/init.sql` — 5 таблиц; `chunks.embedding vector(1536)`, HNSW-индекс
-  `idx_chunks_embedding (vector_cosine_ops, m=16, ef_construction=64)`.
+- `ingest/map_processor.py` (Этап 3) — **чистый** модуль (без БД/ES). `OcrBackend`
+  Protocol (`extract_toponyms(image, *, hint_bbox)`), `Toponym`/`MapResult`
+  датаклассы, `OfflineGeojsonBackend` (A: sidecar `list[dict]`; B: эвристика по
+  `text_layer`, координаты None). `get_ocr_backend(sidecar, *, text_layer)` —
+  дефолт офлайн; `OCR_BACKEND=mapkurator|vision` → стабы (raise в `__init__`) →
+  ловится → офлайн (паттерн fallback). `extract_map_images` (fitz ленивый),
+  `process_map(pdf_content, *, image, metadata, sidecar, backend)`, `to_geojson`
+  (Feature `coordinates [lon,lat]` RFC 7946, `geometry=None` без привязки;
+  properties `name/year/source_map_id/kind/confidence`).
+- `ingest/map_writer.py` (Этап 3) — `store_map(conn, result)` (idempotent через
+  `is_duplicate_map` → `{status: ingested|duplicate, map_id, toponym_count}`;
+  транзакция `maps` + производные TEXT[] по kind + `map_toponyms`),
+  `fetch_map_geojson(conn, map_id)`.
+- `ingest/map_index.py` (Этап 3) — ES на **httpx** (НЕ пакет elasticsearch),
+  `MAP_TOPONYMS_INDEX` (env `ES_MAP_INDEX`), `_DEFAULT_ES_URL` (env
+  `ELASTICSEARCH_URL`, дефолт `http://elasticsearch:9200` — с хоста нужен
+  `localhost:9200`). `ensure_index(client, *, base_url)`, `index_map_toponyms(conn,
+  map_id, *, base_url)` (читает БД → `_bulk?refresh=true`, `_id=f"{map_id}:{tid}"`),
+  `search_maps_by_toponym(query, *, k, fuzziness="AUTO", base_url)`. ES недоступен
+  → `False`/`0`/`[]` (graceful, не исключение).
+- `scripts/init.sql` — 6 таблиц; `chunks.embedding vector(1536)`, HNSW-индекс
+  `idx_chunks_embedding (vector_cosine_ops, m=16, ef_construction=64)`;
+  `map_toponyms` (FK→maps ON DELETE CASCADE, lon/lat FLOAT, confidence CHECK[0,1]).
 
 ### Паттерн fallback (важно соблюдать)
 
@@ -117,8 +140,18 @@ populate; LLM через OpenRouter). База наполнена через `po
 (Tavily + Hash-эмбеддинги, **гео-фильтр `_region_relevance`** против дрейфа
 веб-поиска): ~50 веб-источников / ~1500 чанков + 6 ОКН. Спековая цель «~200» —
 вопрос дальнейших прогонов, не кода. Яндекс XML отключён (токен — Cloud API-key,
-несовместим с legacy XML). · 3 ⬜ карты · 4 ⬜ Analysis+UI · 5 ⬜ валидация.
+несовместим с legacy XML). · 3 ✅ карты (pluggable OCR-каркас, phash-дедуп,
+ES-индекс топонимов; критерий готовности достигнут на sidecar-фикстуре, реальные
+карты не приобретены — лицензии/доступность Стрельбицкого/retromap откладываются).
+· 4 ⬜ Analysis+UI · 5 ⬜ валидация.
 
 **Наполнение базы:** `POSTGRES_HOST=localhost POPULATE_PER_THEME=25 PYTHONPATH=backend
 .venv-test/bin/python scripts/populate_web.py` (после `set -a && . ./.env && set +a`).
 Идемпотентно (дедуп по URL/контенту). Hash-эмбеддинги → бесплатно, LLM-бюджет цел.
+
+**Наполнение карт (Этап 3):** `POSTGRES_HOST=localhost ELASTICSEARCH_URL=http://localhost:9200
+PYTHONPATH=backend .venv-test/bin/python scripts/populate_maps.py`. Пока `SEED_MAPS`
+пуст → «зелёный» no-op. Реальные карты класть в `data/seed/maps/` (PDF + sidecar
+GeoJSON), заполнить `SEED_MAPS`. Прогон тестов Этапа 3 с ES: добавить
+`ELASTICSEARCH_URL=http://localhost:9200` к pytest (иначе индекс/поиск идут на
+`elasticsearch:9200` внутри compose). Тест 16 без ES — skip, не fail.

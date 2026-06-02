@@ -113,5 +113,12 @@ pytest, psql, живой HTTP) и всю координацию. Субаген�
 
 0 ✅ инфраструктура · 1 ✅ ingestion · 2 ✅ pipeline §3.3 (qa_agent `/ask`,
 web-search Tavily/Яндекс, contradiction_agent, confidence_agent, профили культур,
-populate; LLM через OpenRouter) — остаётся лишь **наполнение ~200 источников**
-(вопрос ключей/данных, не кода) · 3 ⬜ карты · 4 ⬜ Analysis+UI · 5 ⬜ валидация.
+populate; LLM через OpenRouter). База наполнена через `populate_web.py`
+(Tavily + Hash-эмбеддинги, **гео-фильтр `_region_relevance`** против дрейфа
+веб-поиска): ~50 веб-источников / ~1500 чанков + 6 ОКН. Спековая цель «~200» —
+вопрос дальнейших прогонов, не кода. Яндекс XML отключён (токен — Cloud API-key,
+несовместим с legacy XML). · 3 ⬜ карты · 4 ⬜ Analysis+UI · 5 ⬜ валидация.
+
+**Наполнение базы:** `POSTGRES_HOST=localhost POPULATE_PER_THEME=25 PYTHONPATH=backend
+.venv-test/bin/python scripts/populate_web.py` (после `set -a && . ./.env && set +a`).
+Идемпотентно (дедуп по URL/контенту). Hash-эмбеддинги → бесплатно, LLM-бюджет цел.

@@ -40,6 +40,8 @@ THEME_QUERIES: dict[str, dict[str, list[str]]] = {
         ],
         "en": [
             "Don Cossacks settlements history 16th-18th century Rostov region",
+            "Don Cossack Host stanitsa villages lower Don river history",
+            "Cossacks Rostov-on-Don Azov fortress history Russian Empire",
         ],
     },
     "german_colonies": {
@@ -48,7 +50,9 @@ THEME_QUERIES: dict[str, dict[str, list[str]]] = {
             "поволжские немцы колонисты Дон поселения качество почвы",
         ],
         "en": [
-            "German colonists settlements Don region 19th century history",
+            "German colonists Don region Russia 19th century settlements history",
+            "Germans from Russia Black Sea Volga colonists Don steppe history",
+            "Mennonite German colonies southern Russia Don region history",
         ],
     },
     "armenians": {
@@ -58,6 +62,8 @@ THEME_QUERIES: dict[str, dict[str, list[str]]] = {
         ],
         "en": [
             "Armenian settlements Nakhichevan-on-Don history 18th century",
+            "Nor Nakhichevan Armenian colony Don Rostov founding history",
+            "Armenians Crimea resettlement Nakhichevan-on-Don 1779 history",
         ],
     },
     "kalmyks": {
@@ -66,7 +72,8 @@ THEME_QUERIES: dict[str, dict[str, list[str]]] = {
             "калмыцкие улусы расселение Ростовская область история",
         ],
         "en": [
-            "Kalmyk nomadic routes Don region 17th-18th century history",
+            "Kalmyk nomadic routes Don region Russia 17th-18th century history",
+            "Kalmyk Khanate Don steppe migration Russian Empire history",
         ],
     },
     "nogais": {
@@ -75,7 +82,8 @@ THEME_QUERIES: dict[str, dict[str, list[str]]] = {
             "ногайская орда расселение нижний Дон история",
         ],
         "en": [
-            "Nogai Horde settlements lower Don 16th century history",
+            "Nogai Horde lower Don region Russia 16th century history",
+            "Nogai nomads Azov Don steppe Golden Horde settlements history",
         ],
     },
 }
